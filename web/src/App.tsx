@@ -35,6 +35,7 @@ interface TrackInfo {
 
 type Phase =
   | { kind: "warmup" }
+  | { kind: "init-error" }
   | { kind: "idle" }
   | { kind: "loading" }
   | { kind: "ready" }
@@ -63,15 +64,17 @@ export default function App() {
   // Initialize WASM in the worker on mount, then warmup GPU if a model is cached
   useEffect(() => {
     const DEFAULT_MODEL = "htdemucs";
+    let active = true;
 
-    initRef.current = worker.init(wasmUrl).then(async ({ registry }) => {
+    const init = worker.init(wasmUrl).then(async ({ registry }) => {
+      if (!active) return;
       initRegistry(registry);
 
       // If a model is already cached, warmup GPU shaders with a dummy forward pass
       const cached = await isCached(DEFAULT_MODEL);
-      if (cached) {
+      if (active && cached) {
         const bytes = await loadModel(DEFAULT_MODEL);
-        if (bytes) {
+        if (active && bytes) {
           try {
             await worker.warmup({
               modelBytes: new Uint8Array(bytes),
@@ -82,8 +85,18 @@ export default function App() {
           }
         }
       }
-      setPhase({ kind: "idle" });
+      if (active) setPhase({ kind: "idle" });
     });
+    initRef.current = init;
+    void init.catch((error) => {
+      if (!active) return;
+      console.error("Demucs startup failed:", error);
+      setPhase({ kind: "init-error" });
+    });
+
+    return () => {
+      active = false;
+    };
   }, [worker]);
 
   const handleFile = useCallback(async (file: File) => {
@@ -321,6 +334,12 @@ export default function App() {
 
       <main className={`main ${hasTrack ? "main--player" : ""}`}>
         {phase.kind === "warmup" && <WarmupScreen />}
+        {phase.kind === "init-error" && (
+          <div className="loading">
+            <p role="alert">Could not start Demucs.</p>
+            <button type="button" onClick={() => window.location.reload()}>Reload</button>
+          </div>
+        )}
         {phase.kind === "idle" && <DropZone onFile={handleFile} />}
         {phase.kind === "loading" && <LoadingState />}
         {hasTrack && (
